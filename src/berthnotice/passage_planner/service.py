@@ -6,6 +6,7 @@ from berthnotice.notice_staging.contracts import LockNoticeCatalogItem
 from berthnotice.lock_indexer.contracts import LockNoticeRecallResult
 from berthnotice.waterlevel_feed.contracts import LockNoticeSignalBundle
 from berthnotice.passage_planner.contracts import LockNoticeRankingPlan
+from berthnotice.passage_planner.route_finder import resolve_rated_tonnage
 from berthnotice.passage_planner.transit_order import brt_select_entries
 
 
@@ -59,10 +60,32 @@ class LockNoticeRankerService:
         brt_subj: str = "",
         brt_layer: str = "",
         brt_at: str = "2026-12-02T10:00:00Z",
+        brt_required_tonnage: Optional[int] = None,
     ) -> LockNoticeRankingPlan:
         if not brt_rec.brt_hits:
             brt_ref = "LCK_REFUSED_NO_AUTHORIZED_EVIDENCE" if "staging" == "dialog_rag" else ""
             return LockNoticeRankingPlan(brt_outcome_code=brt_rec.brt_status, brt_entries=(), brt_answer=brt_ref)
         brt_imap = {it.lock_id: it for it in lock_entries}
-        brt_ents = brt_select_entries(brt_rec.brt_hits, brt_imap, brt_bundle.brt_signals, brt_limit=brt_limit)
+        brt_hits = brt_rec.brt_hits
+        if brt_required_tonnage is not None:
+            # 额定吨级是硬门槛：不足或不明的闸室在主排序路径同样不得放行。
+            brt_gated = []
+            for brt_hit in brt_hits:
+                brt_item = brt_imap.get(brt_hit.lock_id)
+                if brt_item is None:
+                    continue
+                brt_cap = resolve_rated_tonnage(brt_item).tonnage
+                if brt_cap is not None and brt_cap >= int(brt_required_tonnage):
+                    brt_gated.append(brt_hit)
+            brt_hits = tuple(brt_gated)
+        if not brt_hits:
+            return LockNoticeRankingPlan(
+                brt_outcome_code="LCK_TONNAGE_GATED_EMPTY",
+                brt_entries=(),
+                brt_answer=(
+                    f"LCK_TONNAGE_GATE: 无额定吨级≥{brt_required_tonnage}吨的召回闸室；"
+                    "吨级不足或不明一律不得放行，可使用 find-route 查看直达/放宽轨迹。"
+                ),
+            )
+        brt_ents = brt_select_entries(brt_hits, brt_imap, brt_bundle.brt_signals, brt_limit=brt_limit)
         return LockNoticeRankingPlan(brt_outcome_code=brt_rec.brt_status, brt_entries=tuple(brt_ents))

@@ -67,6 +67,21 @@ def build_brt_parser() -> argparse.ArgumentParser:
     p_query.add_argument("--history", action="append", default=[], help="多轮会话历史上下文（可多次传入）")
     p_query.add_argument("--export-receipt", default=None, help="原子导出回执 JSON 文件路径")
 
+    p_route = sub.add_parser(
+        "find-route",
+        aliases=["route"],
+        help="封航后过闸路线检索：吨级硬门槛、直达优先、分级放宽与绕航/等待代价排序",
+    )
+    p_route.add_argument("--query", required=True, help="业务查询文本（如「苏北干线 三千吨 封航后可走闸室」）")
+    p_route.add_argument("--at", default="2026-12-02T10:00:00Z", help="评估时间戳（ISO-8601 UTC）")
+    p_route.add_argument("--zone", default="", help="目标航段 river_reach（缺省时从查询文本与目录识别）")
+    p_route.add_argument("--tonnage", type=int, default=None, help="船舶要求额定吨级（吨）；缺省从查询文本解析")
+    p_route.add_argument("--limit", type=int, default=10, help="最多返回路线条数")
+    p_route.add_argument("--user-id", default=None, help="访问授权用户标识")
+    p_route.add_argument("--tz-offset", type=float, default=8.0, help="班期窗口本地时区相对 UTC 偏移小时（默认 8，北京时间）")
+    p_route.add_argument("--leg-cost-hours", type=float, default=6.0, help="每多绕一个航段（一程）的代价小时数")
+    p_route.add_argument("--history", action="append", default=[], help="多轮会话历史上下文（可多次传入）")
+
     p_dirty = sub.add_parser("demo-dirty", help="演练脏查询退化、零结果轨迹与坏行隔离暂存")
     p_dirty.add_argument("--bundle", default=None, help="脏数据演练包 JSON 路径")
 
@@ -155,6 +170,21 @@ def run_brt_cli(argv: Optional[Sequence[str]] = None) -> int:
                 export_receipt_path=export_path,
             )
             _print_brt_json(out)
+            return 0
+
+        if ns.command in ("find-route", "route"):
+            route_out = pipe.plan_passage_route(
+                query_text=ns.query,
+                at=ns.at,
+                zone=ns.zone,
+                required_tonnage=ns.tonnage,
+                limit=ns.limit,
+                user_id=ns.user_id,
+                history=ns.history or None,
+                tz_offset_hours=ns.tz_offset,
+                leg_cost_hours=ns.leg_cost_hours,
+            )
+            _print_brt_json(route_out)
             return 0
 
         if ns.command == "demo-dirty":

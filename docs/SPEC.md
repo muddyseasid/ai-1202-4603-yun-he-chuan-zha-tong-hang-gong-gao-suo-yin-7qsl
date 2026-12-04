@@ -28,7 +28,8 @@
 - `GET /healthz` → `200 OK`：返回 WAL 模式、各表计数、四维世代与熔断状态。
 - `GET /routes` → `200 OK`：返回全部已注册路由清单。
 - `GET /api/v1/editions` → `200 OK`：返回当前四维世代号与有效 Schema。
-- `GET|POST /api/v1/locks` → `200 OK`：执行主查询，返回 `open_locks`、词典解析、可见性决策、召回轨迹、遥测摘要及绑定世代的 `receipt`。
+- `GET|POST /api/v1/locks` → `200 OK`：执行主查询，返回 `open_locks`、词典解析、可见性决策、召回轨迹、遥测摘要、绑定世代的 `receipt` 以及新增的 `passage_route` 封航后路线检索块（吨级硬门槛、直达/放宽阶梯、代价排序与原词引用）。
+- `GET|POST /api/v1/passage/route` → `200 OK`：封航后过闸路线检索。请求/查询参数支持 `query|text`、`at`、`zone|river_reach`、`required_tonnage|tonnage`、`limit`、`user_id`、`history`、`tz_offset_hours`、`leg_cost_hours`；返回 `outcome_code`（`ROUTE_DIRECT_OK` / `ROUTE_RELAXED_OK` / `ROUTE_NO_QUALIFIED_LOCK`）、`phase`、`lexicon_verdict`、`relaxation_steps`、`routes`（含 `open_locks` 别名）、`screening`、`relaxation_summary`、`ranking_rationale` 与 `answer`。
 - `POST /api/v1/lexicon` → `200 OK` / `400 Bad Request`：写入或更新词典规则并递增 `lexicon` 世代。
 - `POST /api/v1/catalog/stage` → `200 OK`：校验待发布批次，合法行写入暂存表，非法行原样返回至 `rejected`。
 - `POST /api/v1/catalog/publish` → `200 OK` / `409 Conflict`：校验 `expected_generation` 乐观锁后签发新世代。
@@ -41,6 +42,7 @@
 
 - `python3 -m berthnotice init-db [--force]`：建表并幂等装载 `sample_data/baseline_seed.json`。
 - `python3 -m berthnotice status`：打印当前数据库状态与四维世代。
-- `python3 -m berthnotice search-locks --query "..." [--at ...] [--zone ...]`：执行单次查询并输出结构化 JSON。
+- `python3 -m berthnotice search-locks --query "..." [--at ...] [--zone ...]`：执行单次查询并输出结构化 JSON（响应内含 `passage_route` 路线决策块；查询含吨级时主 `open_locks` 同样执行额定吨级硬门槛）。
+- `python3 -m berthnotice find-route --query "..." [--at ...] [--zone ...] [--tonnage N] [--limit N] [--tz-offset 8] [--leg-cost-hours 6]`（别名 `route`）：封航后过闸路线检索，输出直达/放宽阶梯、词典优先级改判与原词位置、吨级筛选台账、绕航+等待代价排序与中文结论；全部不合格时返回空清单。
 - `python3 -m berthnotice demo-dirty`：一键演示脏查询退化、零结果轨迹与坏行隔离。
 - `python3 -m berthnotice stage / publish / restore / verify-receipt / feedback`：直接从终端验证目录发布、回滚与回执防漂移。

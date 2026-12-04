@@ -13,6 +13,7 @@ from berthnotice.draft_restriction.service import LockNoticeRestrictionService
 from berthnotice.lock_indexer.service import LockNoticeRecallService
 from berthnotice.waterlevel_feed.service import LockNoticeTelemetryService
 from berthnotice.passage_planner.service import LockNoticeRankerService
+from berthnotice.passage_planner.route_finder import PassageRouteFinder, parse_tonnage_requirement
 from berthnotice.bulletin_receipt.service import LockNoticeAuditService, LockNoticeStaleReceiptError
 
 
@@ -30,6 +31,7 @@ class LockBulletinPipeline:
         self.brt_telemetry = LockNoticeTelemetryService(conn)
         self.brt_ranker = LockNoticeRankerService(conn)
         self.brt_audit = LockNoticeAuditService(conn)
+        self.brt_route_finder = PassageRouteFinder()
 
     def read_brt_status(self) -> Dict[str, Any]:
         """汇总数据库模式、表记录数、四维世代与熔断状态。"""
@@ -80,6 +82,7 @@ class LockBulletinPipeline:
                 zone,
             )
             bundle = self.brt_telemetry.resolve_brt_bundle(items, at)
+            query_tonnage = parse_tonnage_requirement(query_text)
             plan = self.brt_ranker.rank_brt_candidates(
                 recall_res,
                 items,
@@ -88,6 +91,19 @@ class LockBulletinPipeline:
                 subject_id,
                 layer,
                 at,
+                query_tonnage,
+            )
+            route_plan = self.brt_route_finder.plan_passage_route(
+                query_text=query_text,
+                at=at,
+                zone=zone,
+                parsed=parsed,
+                rules=self.brt_lexicon.list_brt_rules(),
+                items=items,
+                visibility=visibility,
+                required_tonnage=query_tonnage,
+                signals=bundle.brt_signals,
+                limit=limit,
             )
             slip = self.brt_audit.issue_brt_receipt(
                 parsed,
@@ -109,12 +125,60 @@ class LockBulletinPipeline:
                 "breaker_tripped": plan_data["breaker_tripped"],
                 "breaker_reason": plan_data["breaker_reason"],
                 "grounded_answer": plan_data["grounded_answer"],
+                "passage_route": route_plan.serialize(),
                 "query_analysis": parsed.serialize_brt_query(),
                 "visibility": visibility.serialize_brt_visibility(),
                 "recall": recall_res.serialize_brt_recall(),
                 "telemetry": bundle.serialize_brt_bundle(),
                 "receipt": slip.serialize_brt_receipt(),
             }
+
+    def plan_passage_route(
+        self,
+        query_text: str,
+        at: str = "2026-12-02T10:00:00Z",
+        zone: str = "",
+        required_tonnage: Optional[int] = None,
+        limit: int = 10,
+        user_id: Optional[str] = None,
+        history: Optional[Sequence[str]] = None,
+        tz_offset_hours: float = 8.0,
+        leg_cost_hours: float = 6.0,
+    ) -> Dict[str, Any]:
+        """封航后过闸路线检索：吨级硬门槛 + 直达优先 + 分级放宽 + 双侧代价排序。"""
+        with self.brt_lock:
+            parsed = self.brt_lexicon.parse_brt_request(query_text, at, history)
+            items = self.brt_catalog.list_brt_items()
+            effective_zone = zone or ""
+            if not effective_zone:
+                from berthnotice.passage_planner.route_finder import detect_zone_from_text
+
+                effective_zone = detect_zone_from_text(query_text, items)
+            req_ton = (
+                int(required_tonnage)
+                if required_tonnage is not None
+                else parse_tonnage_requirement(query_text)
+            )
+            visibility = self.brt_restriction.evaluate_brt_items(items, at, user_id)
+            bundle = self.brt_telemetry.resolve_brt_bundle(items, at)
+            finder = PassageRouteFinder(
+                default_tz_offset_hours=tz_offset_hours,
+                leg_cost_hours=leg_cost_hours,
+                max_routes=max(1, min(20, limit)),
+            )
+            route_plan = finder.plan_passage_route(
+                query_text=query_text,
+                at=at,
+                zone=effective_zone,
+                parsed=parsed,
+                rules=self.brt_lexicon.list_brt_rules(),
+                items=items,
+                visibility=visibility,
+                required_tonnage=req_ton,
+                signals=bundle.brt_signals,
+                limit=limit,
+            )
+            return route_plan.serialize()
 
     def upsert_brt_lexicon_rule(self, payload: Dict[str, Any], at: str) -> Dict[str, Any]:
         with self.brt_lock:

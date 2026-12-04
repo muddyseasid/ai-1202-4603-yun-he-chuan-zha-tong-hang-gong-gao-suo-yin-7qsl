@@ -20,6 +20,8 @@ BRT_ROUTES: Tuple[Dict[str, str], ...] = (
     {"method": "GET", "path": "/api/v1/editions", "summary": "查询词典、目录、限制与遥测世代"},
     {"method": "GET", "path": "/api/v1/locks", "summary": "按查询参数执行运河船闸通航公告索引"},
     {"method": "POST", "path": "/api/v1/locks", "summary": "按 JSON 请求体执行运河船闸通航公告索引"},
+    {"method": "POST", "path": "/api/v1/passage/route", "summary": "封航后过闸路线检索（吨级硬门槛、直达/放宽、代价排序）"},
+    {"method": "GET", "path": "/api/v1/passage/route", "summary": "按查询参数执行封航后过闸路线检索"},
     {"method": "GET", "path": "/api/v1/lexicon", "summary": "列出当前词典规则"},
     {"method": "POST", "path": "/api/v1/lexicon", "summary": "新增或更新词典规则并推进世代"},
     {"method": "GET", "path": "/api/v1/catalog", "summary": "列出在线主目录记录"},
@@ -154,6 +156,30 @@ class LockNoticeRequestHandler(BaseHTTPRequestHandler):
             self._send_brt_json(HTTPStatus.OK, result)
             return
 
+        if route == "/api/v1/passage/route":
+            q_text = qs.get("q", qs.get("query", [""]))[0]
+            at = qs.get("at", ["2026-12-02T10:00:00Z"])[0] or "2026-12-02T10:00:00Z"
+            zone = qs.get("zone", qs.get("river_reach", [""]))[0]
+            user_id = qs.get("user_id", [""])[0] or None
+            try:
+                tonnage = int(qs["tonnage"][0]) if qs.get("tonnage") else None
+            except (ValueError, KeyError, IndexError):
+                tonnage = None
+            try:
+                limit = max(1, min(20, int(qs.get("limit", ["10"])[0])))
+            except ValueError:
+                limit = 10
+            route_result = self._pipe.plan_passage_route(
+                query_text=q_text,
+                at=at,
+                zone=zone,
+                required_tonnage=tonnage,
+                limit=limit,
+                user_id=user_id,
+            )
+            self._send_brt_json(HTTPStatus.OK, route_result)
+            return
+
         if route.startswith("/api/v1/receipts/"):
             rid = urllib.parse.unquote(route[len("/api/v1/receipts/"):])
             if "/" not in rid and rid:
@@ -194,6 +220,25 @@ class LockNoticeRequestHandler(BaseHTTPRequestHandler):
                     history=hist_list,
                 )
                 self._send_brt_json(HTTPStatus.OK, res)
+                return
+
+            if route == "/api/v1/passage/route":
+                hist_raw = body.get("history")
+                hist_list = [str(x) for x in hist_raw] if isinstance(hist_raw, list) else None
+                tonnage_raw = body.get("required_tonnage", body.get("tonnage"))
+                required_tonnage = int(tonnage_raw) if tonnage_raw is not None else None
+                route_res = self._pipe.plan_passage_route(
+                    query_text=str(body.get("query", body.get("text", ""))),
+                    at=at,
+                    zone=str(body.get("zone", body.get("river_reach", ""))),
+                    required_tonnage=required_tonnage,
+                    limit=max(1, min(20, int(body.get("limit", 10)))),
+                    user_id=str(body["user_id"]) if body.get("user_id") else None,
+                    history=hist_list,
+                    tz_offset_hours=float(body.get("tz_offset_hours", 8.0)),
+                    leg_cost_hours=float(body.get("leg_cost_hours", 6.0)),
+                )
+                self._send_brt_json(HTTPStatus.OK, route_res)
                 return
 
             if route == "/api/v1/lexicon":
